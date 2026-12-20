@@ -219,7 +219,7 @@ details .sub{margin:0 0 10px}
 <script>
 (function(){
 'use strict';
-const VERSION='2026-12-20e';
+const VERSION='2026-12-20f';
 const API='https://api.octopus.energy/v1';
 (function selfUpdate(){try{fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VERSION='([^']+)'/);
   if(m&&m[1]!==VERSION&&sessionStorage.getItem('he_reloaded')!==m[1]){sessionStorage.setItem('he_reloaded',m[1]);location.reload()}}).catch(()=>{})}catch(e){}})();
@@ -267,7 +267,7 @@ async function get(url,auth){
   return out;
 }
 const productOf=tc=>tc.split('-').slice(2,-1).join('-');
-const current=ags=>{const now=Date.now();return (ags||[]).find(a=>new Date(a.valid_from)<=now&&(!a.valid_to||new Date(a.valid_to)>now))||(ags||[]).slice(-1)[0]};
+const current=ags=>{const now=Date.now(),L=(ags||[]).filter(a=>Date.parse(a.valid_from)<=now&&(!a.valid_to||Date.parse(a.valid_to)>now)).sort((a,b)=>Date.parse(b.valid_from)-Date.parse(a.valid_from));return L[0]||(ags||[]).slice().sort((a,b)=>Date.parse(b.valid_from)-Date.parse(a.valid_from))[0]};
 const ddOnly=list=>list.filter(r=>!r.payment_method||r.payment_method==='DIRECT_DEBIT');
 function rateAt(list,t){
   if(!list||!list.length)return null;
@@ -425,9 +425,9 @@ function render(m){
     if(dear<1&&b.kwh>3&&rateAt(m.raw.elec.unit,b.start)!=null&&dayMinRate(m.raw.elec.unit,b.start)<rateAt(m.raw.elec.unit,b.start)*1.01&&ti.tou) al.push(`<span class="alert-ok"><b>Car charged in the cheap hours</b> from ${when}: ${b.kwh.toFixed(1)} kWh for ${gbp(b.cost)}.</span>`);
     else if(dear>=1&&extra>0.3) al.push(`<b>Car charged outside the cheap hours</b> from ${when}: ${dear.toFixed(1)} of ${b.kwh.toFixed(1)} kWh at the dear rate, about ${gbp(extra)} more than charging in the cheap window. Check the charger's schedule.`);
     else al.push(`<b>Long steady electricity draw</b> (car charger in slow mode?) from ${when}: ${b.hours} hours, ${b.kwh.toFixed(1)} kWh, about ${gbp(b.cost)}.`)}
-  for(const c of ti.changes){const d=Date.parse(c.from),last=m.days.filter(x=>x.complete).slice(-1)[0];
-    if(Date.now()-d<21*864e5){const got=last&&Date.parse(last.key+'T23:59:00Z')>=d;
-      al.push(`<span class="alert-ok"><b>Now on ${esc(c.name)}</b> from ${new Date(d).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:TZ})}. ${got?'Costs from that date use its rates.':'Readings from that date will show in a day or two.'}</span>`)}}
+  for(const c of allChanges(m)){const d=Date.parse(c.from),last=m.days.filter(x=>x.complete).slice(-1)[0];
+    if(Date.now()-d<45*864e5){const got=last&&Date.parse(last.key+'T23:59:00Z')>=d;
+      al.push(`<span class="alert-ok"><b>Now ${esc(c.long)}</b> from ${new Date(d).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:TZ})}. ${got?'Costs from that date use its rates.':'Readings from that date will show in a day or two.'}</span>`)}}
   if(m.raw.elec&&m.raw.elec.next)al.push(`<span class="alert-ok"><b>Tariff change booked</b> for ${new Date(m.raw.elec.next.from).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:TZ})}. The page will switch to its rates from then.</span>`);
   if(cfg.dd>0&&proj>cfg.dd*1.1) al.push(`<b>Direct Debit too low.</b> At last week's rate this month costs about ${gbp(proj)}, against a Direct Debit of ${gbp(Number(cfg.dd))}.`);
   if(!al.length) al.push('<span class="alert-ok"><b>Nothing unusual</b> in the latest readings.</span>');
@@ -522,6 +522,11 @@ function spark(vals){const W=120,H=22,mx=Math.max(...vals,1),bw=W/vals.length;
   return `<svg viewBox="0 0 ${W} ${H}" style="display:block;width:100%;height:26px;margin-top:4px" aria-hidden="true">`+
     vals.map((v,i)=>`<rect x="${(i*bw+0.8).toFixed(1)}" y="${(H-v/mx*H).toFixed(1)}" width="${(bw-1.6).toFixed(1)}" height="${(v/mx*H).toFixed(1)}" rx="1" fill="var(--muted)" opacity="${i>=vals.length-7?0.95:0.45}"/>`).join('')+'</svg>';
 }
+function allChanges(m){const first=m.days.length?Date.parse(m.days[0].key+'T00:00:00Z'):0,out={};
+  const short=n=>String(n||'').replace(/^Octopus /,'').replace(/^Flexible Octopus$/,'Flexible');
+  for(const [fuel,lab] of [['elec','Electricity'],['gas','Gas']]){const P=(m.raw[fuel]&&m.raw[fuel].periods)||[];
+    P.forEach((p,i)=>{if(i===0||Date.parse(p.from)<=first)return;const k=dayKey(new Date(p.from));(out[k]=out[k]||{from:p.from,parts:[]}).parts.push({fuel,lab,name:p.name,short:short(p.name)})})}
+  return Object.values(out).sort((a,b)=>Date.parse(a.from)-Date.parse(b.from)).map(c=>Object.assign(c,{name:c.parts.map(x=>(x.fuel==='gas'?'Gas: ':c.parts.length>1?'Elec: ':'')+x.short).join(' · '),long:c.parts.map(x=>`${x.lab.toLowerCase()} on ${x.name}`).join(' and ')}))}
 function tariffInfo(m){
   const P=(m.raw.elec&&m.raw.elec.periods)||[],now=Date.now();
   const cur=P.filter(p=>Date.parse(p.from)<=now).slice(-1)[0]||P[0]||null;
@@ -563,7 +568,7 @@ function renderDaily(m){
   const la=avg.filter(v=>v!=null).slice(-1)[0];
   if(budget)s+=`<line x1="${L}" x2="${W}" y1="${y(budget)}" y2="${y(budget)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 4"/>`;
   s+=`<text x="${L}" y="${H-6}" fill="var(--muted)">Line: 7-day average${la!=null?', now '+gbp(la)+'/day':''}${budget?' · dashes: Direct Debit covers '+gbp(budget)+'/day':''}</text>`;
-  for(const c of tariffInfo(m).changes){const k=dayKey(new Date(c.from)),i=ds.findIndex(d=>d.key>=k);if(i<0)continue;
+  for(const c of allChanges(m)){const k=dayKey(new Date(c.from)),i=ds.findIndex(d=>d.key>=k);if(i<0)continue;
     const xc=L+i*bw;s+=`<g pointer-events="none"><rect x="${xc}" y="${T}" width="${W-xc}" height="${H-T-B}" fill="var(--elec)" opacity=".07"/><line x1="${xc}" x2="${xc}" y1="${T-6}" y2="${H-B}" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="3 3"/><text x="${Math.min(xc+4,W-110)}" y="${T+4}" fill="var(--ink)" font-weight="600">${esc(c.name)} →</text></g>`}
   s+='</svg>';$('dailyChart').innerHTML=s;
   $('dailyChart').querySelectorAll('.bar').forEach(g=>g.addEventListener('click',()=>{selDay=g.dataset.day;renderDaily(model);renderDay();go('day')}));
@@ -687,7 +692,9 @@ function renderTariff(m,days){
     <label class="sub" style="display:flex;gap:8px;align-items:center;margin:8px 0"><input type="checkbox" data-q="fixed" checked style="width:auto"> Fixed price</label>
     <button id="qAdd">Add quote</button> <span id="qMsg" class="sub"></span>
     <p class="sub">For a single-rate tariff, put the same price in both rate boxes.</p></details>`;
-  el.innerHTML=`<div class="chips" role="tablist"><button class="chip ${scope==='all'?'on':''}" data-scope="all">All suppliers</button><button class="chip ${scope==='oct'?'on':''}" data-scope="oct">Octopus only</button></div>`+both+
+  const since=(fuel)=>{const P=(m.raw[fuel]&&m.raw[fuel].periods)||[],c=P.filter(p=>Date.parse(p.from)<=Date.now()).slice(-1)[0];return c?`<b>${esc(c.name)}</b> since ${new Date(c.from).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:TZ})}`:''};
+  const nowLine=`<p class="sub" style="margin:0 0 10px">Her tariffs on Octopus now: electricity ${since('elec')||'?'}${m.raw.gas?` · gas ${since('gas')||'?'}`:''}.</p>`;
+  el.innerHTML=nowLine+`<div class="chips" role="tablist"><button class="chip ${scope==='all'?'on':''}" data-scope="all">All suppliers</button><button class="chip ${scope==='oct'?'on':''}" data-scope="oct">Octopus only</button></div>`+both+
     card('Electricity',E,rE,'riseE',`Her last ${n} days of half-hourly readings, priced on each tariff with the car and the ${Number(cfg.batt)||0} kWh battery charging in its cheap hours. The rise applies to variable tariffs only; fixed prices don't change. January's price cap for Yorkshire is about +25% on electricity.`)+
     card('Gas',G,rG,'riseG',`About ${Math.round(aG).toLocaleString('en-GB')} kWh a year of gas, adjusted for the weather. January's price cap for Yorkshire is about +38% on gas.`)+quotes+
     `<p class="sub">Solar export isn't counted. Outgoing Octopus pays 12p/kWh but only to Octopus customers, so moving electricity elsewhere means a new export deal too.</p>`;
@@ -726,7 +733,7 @@ function peakChart(rows,H){const W=600,L=34,B=24,T=10,mx=niceMax(Math.max(1,...r
     s+=`<path d="${bar(x,Y(r.cheap+r.peak),w,Y(r.cheap)-Y(r.cheap+r.peak)-1)}" fill="var(--warn)"><title>${niceDay(r.key)}: ${r.peak.toFixed(1)} kWh at the peak rate (${gbp(r.peakCost)})</title></path>`;
     s+=`<rect x="${x}" y="${Y(r.cheap)}" width="${w}" height="${Math.max(0,Y(0)-Y(r.cheap))}" fill="var(--elec)"><title>${niceDay(r.key)}: ${r.cheap.toFixed(1)} kWh in the cheap hours</title></rect>`;
     if(i%7===0)s+=`<text x="${x}" y="${H-6}">${niceDay(r.key).replace(/^\w+ /,'')}</text>`});
-  for(const c of tariffInfo(model).changes){const k=dayKey(new Date(c.from)),i=rows.findIndex(r=>r.key>=k);if(i<0)continue;const xc=L+i*bw;s+=`<g pointer-events="none"><line x1="${xc}" x2="${xc}" y1="${T}" y2="${H-B}" stroke="var(--ink)" stroke-dasharray="3 3"/><text x="${xc+4}" y="${T+10}" style="fill:var(--ink);font-weight:600">${esc(c.name)}</text></g>`}
+  for(const c of allChanges(model)){const k=dayKey(new Date(c.from)),i=rows.findIndex(r=>r.key>=k);if(i<0)continue;const xc=L+i*bw;s+=`<g pointer-events="none"><line x1="${xc}" x2="${xc}" y1="${T}" y2="${H-B}" stroke="var(--ink)" stroke-dasharray="3 3"/><text x="${xc+4}" y="${T+10}" style="fill:var(--ink);font-weight:600">${esc(c.name)}</text></g>`}
   return s+'</svg>'}
 function renderPeak(m,done){
   if(!m.raw.elec)return'';const rows=peakStats(m,done.slice(-30)),l7=rows.slice(-7),p7=rows.slice(-14,-7);
@@ -1042,7 +1049,8 @@ function renderDD(m,done){
   // changes she's already made: kept out of "could save" and listed as done
   const tiNow=m.raw.elec?tariffInfo(m):{};
   for(const [id,dn] of Object.entries(cfg.doneM||{})){const x=ms.find(z=>z.id===id);
-    if(dn.tariff&&tiNow.curName&&tiNow.curName===dn.name){continue} // Octopus has caught up: it's her current tariff now
+    if(dn.tariff&&tiNow.curName&&tiNow.curName===dn.name){continue}
+    if(id==='gasfix'&&m.raw.gas&&/FIX/.test(m.raw.gas.tariff)){continue} // Octopus shows her gas fixed now // Octopus has caught up: it's her current tariff now
     if(x){x.done=dn}else ms.push({id,short:dn.short||id,name:dn.name||id,annual:(dn.monthly||0)*12,detail:'',kind:dn.kind||'',done:dn})}
   const prevOff=model.save&&model.save.off;const off=prevOff||new Set();ms.forEach(x=>{if(x.done)off.add(x.id)});
   if(!prevOff){const t=ms.filter(x=>x.kind==='tariff').sort((a,b)=>b.annual-a.annual);t.slice(1).forEach(x=>off.add(x.id))}
