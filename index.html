@@ -219,7 +219,7 @@ details .sub{margin:0 0 10px}
 <script>
 (function(){
 'use strict';
-const VERSION='2026-11-26h';
+const VERSION='2026-12-20a';
 const API='https://api.octopus.energy/v1';
 (function selfUpdate(){try{fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VERSION='([^']+)'/);
   if(m&&m[1]!==VERSION&&sessionStorage.getItem('he_reloaded')!==m[1]){sessionStorage.setItem('he_reloaded',m[1]);location.reload()}}).catch(()=>{})}catch(e){}})();
@@ -296,10 +296,11 @@ async function unitRates(b,q){const u=await get(`${b}/standard-unit-rates/?${q}&
   return out.filter(r=>Date.parse(r.valid_to)>f&&Date.parse(r.valid_from)<to)}
 async function timeline(fuel,ags,fromISO){
   const end=new Date(Date.now()+3*864e5).toISOString(),from=Date.parse(fromISO);
-  const list=(ags||[]).filter(a=>!a.valid_to||Date.parse(a.valid_to)>from).sort((a,b)=>Date.parse(a.valid_from)-Date.parse(b.valid_from));
+  const list=(ags||[]).filter(a=>(!a.valid_to||Date.parse(a.valid_to)>from)&&Date.parse(a.valid_from)<Date.parse(end)).sort((a,b)=>Date.parse(a.valid_from)-Date.parse(b.valid_from));
   const unit=[],sc=[],periods=[];
   await Promise.all(list.map(async a=>{
     const tc=a.tariff_code,pc=productOf(tc),f=new Date(Math.max(from,Date.parse(a.valid_from))).toISOString(),to=a.valid_to||end;
+    if(Date.parse(f)>=Date.parse(to))return; // a tariff that starts later: nothing to price yet
     const q=`period_from=${f}&period_to=${to}&page_size=1500`,b=`${API}/products/${pc}/${fuel}-tariffs/${tc}`;
     const clip=r=>{const vf=Math.max(Date.parse(r.valid_from),Date.parse(f)),vt=Math.min(r.valid_to?Date.parse(r.valid_to):Infinity,Date.parse(to));
       return vt>vf?Object.assign({},r,{valid_from:new Date(vf).toISOString(),valid_to:isFinite(vt)?new Date(vt).toISOString():null}):null};
