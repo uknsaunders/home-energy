@@ -219,7 +219,7 @@ details .sub{margin:0 0 10px}
 <script>
 (function(){
 'use strict';
-const VERSION='2026-12-20b';
+const VERSION='2026-12-20c';
 const API='https://api.octopus.energy/v1';
 (function selfUpdate(){try{fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VERSION='([^']+)'/);
   if(m&&m[1]!==VERSION&&sessionStorage.getItem('he_reloaded')!==m[1]){sessionStorage.setItem('he_reloaded',m[1]);location.reload()}}).catch(()=>{})}catch(e){}})();
@@ -296,6 +296,11 @@ async function unitRates(b,q){const u=await get(`${b}/standard-unit-rates/?${q}&
     out.push({value_inc_vat:val(D,e),valid_from:new Date(e).toISOString(),valid_to:new Date(nx).toISOString(),payment_method:null})}
   return out.filter(r=>Date.parse(r.valid_to)>f&&Date.parse(r.valid_from)<to)}
 const WARN=[];
+// Readings from every meter on a meter point (a meter swap adds a new serial; the newest isn't always listed last). Merged by half hour.
+async function allCons(kind,id,meters,pf){const serials=[...new Set((meters||[]).map(m=>m.serial_number).filter(Boolean))].reverse();
+  const lists=await Promise.all(serials.map(sn=>get(`${API}/${kind}-meter-points/${id}/meters/${encodeURIComponent(sn)}/consumption/?${pf}&page_size=25000&order_by=period`,true).catch(e=>{WARN.push(e.message);return []})));
+  const by=new Map();lists.forEach(l=>l.forEach(x=>{const k=Date.parse(x.interval_start),o=by.get(k);if(!o||(!o.consumption&&x.consumption))by.set(k,x)}));
+  return [...by.values()].sort((a,b)=>Date.parse(a.interval_start)-Date.parse(b.interval_start))}
 async function timeline(fuel,ags,fromISO){
   const end=new Date(Date.now()+3*864e5).toISOString(),from=Date.parse(fromISO);
   const list=(ags||[]).filter(a=>(!a.valid_to||(Date.parse(a.valid_to)>from&&Date.parse(a.valid_to)>Date.parse(a.valid_from)))&&Date.parse(a.valid_from)<Date.parse(end)).sort((a,b)=>Date.parse(a.valid_from)-Date.parse(b.valid_from));
@@ -328,7 +333,7 @@ async function fetchAll(){
   if(emp){
     const ag=current(emp.agreements), tc=ag.tariff_code, pc=productOf(tc), serial=emp.meters[emp.meters.length-1].serial_number;
     res.elec={mpan:emp.mpan,serial,tariff:tc,region:tc.slice(-1),eac:emp.consumption_standard};
-    jobs.push(get(`${API}/electricity-meter-points/${emp.mpan}/meters/${serial}/consumption/?${pf}&page_size=25000&order_by=period`,true).then(v=>res.elec.hh=v.sort((a,b)=>Date.parse(a.interval_start)-Date.parse(b.interval_start))));
+    jobs.push(allCons('electricity',emp.mpan,emp.meters,pf).then(v=>res.elec.hh=v));
     jobs.push(timeline('electricity',emp.agreements,from.toISOString()).catch(e=>{WARN.push(e.message);return {unit:[],sc:[],periods:[]}}).then(async t=>{res.elec.unit=t.unit;res.elec.sc=t.sc;res.elec.periods=t.periods;
       const now=Date.now(),past=t.periods.filter(p=>Date.parse(p.from)<=now);
       if(past.length>1){const pv=past[past.length-2],b=`${API}/products/${pv.product}/electricity-tariffs/${pv.tariff}`;
@@ -359,7 +364,9 @@ async function fetchAll(){
   if(gmp){
     const ag=current(gmp.agreements), tc=ag.tariff_code, pc=productOf(tc), serial=gmp.meters[gmp.meters.length-1].serial_number;
     res.gas={mprn:gmp.mprn,serial,tariff:tc,eac:gmp.consumption_standard};
-    jobs.push(get(`${API}/gas-meter-points/${gmp.mprn}/meters/${serial}/consumption/?${pf}&page_size=25000&order_by=period`,true).then(v=>res.gas.hh=v.sort((a,b)=>Date.parse(a.interval_start)-Date.parse(b.interval_start))));
+    jobs.push(allCons('gas',gmp.mprn,gmp.meters,pf).then(v=>res.gas.hh=v));
+    // today's price on her current gas tariff, used for any day the tariff history can't price
+    jobs.push(Promise.all([get(`${API}/products/${pc}/gas-tariffs/${tc}/standard-unit-rates/?page_size=5`),get(`${API}/products/${pc}/gas-tariffs/${tc}/standing-charges/?page_size=5`)]).then(([u,sc])=>{u=ddOnly(u);sc=ddOnly(sc);const nowV=L=>{const t=Date.now(),x=L.find(r=>Date.parse(r.valid_from)<=t&&(!r.valid_to||Date.parse(r.valid_to)>t))||L[L.length-1];return x?x.value_inc_vat:null};res.gas.fbUnit=nowV(u);res.gas.fbSc=nowV(sc)}).catch(e=>WARN.push(e.message)));
     jobs.push(timeline('gas',gmp.agreements,from.toISOString()).catch(e=>{WARN.push(e.message);return {unit:[],sc:[],periods:[]}}).then(t=>{res.gas.unit=t.unit;res.gas.sc=t.sc;res.gas.periods=t.periods}));
   }
   await Promise.all(jobs);
@@ -373,11 +380,11 @@ function build(raw){
   const slot=t=>{const [h,m]=hm(t).split(':').map(Number);return h*2+(m>=30?1:0)};
   if(raw.elec&&raw.elec.hh) for(const r of raw.elec.hh){const t=new Date(r.interval_start),d=day(dayKey(t)),k=r.consumption;d.e+=k;d.ne++;d.hhE[slot(t)]=k;const rt=rateAt(raw.elec.unit,t);if(rt!=null)d.ec+=k*rt/100;if(raw.alts){let all=true;for(const a of raw.alts){const v=rateAt(a.unit,t);if(v==null){all=false;continue}d.alt[a.name]=(d.alt[a.name]||0)+k*v/100}if(all)d.altN++}}
   const gf=Number(cfg.gasFactor)>0?Number(cfg.gasFactor):1;
-  if(raw.gas&&raw.gas.hh) for(const r of raw.gas.hh){const t=new Date(r.interval_start),d=day(dayKey(t)),k=r.consumption*gf;d.g+=k;d.ng++;d.hhG[slot(t)]=k;if(hourOf(t)<6)d.night+=k;const rt=rateAt(raw.gas.unit,t);if(rt!=null)d.gc+=k*rt/100}
+  if(raw.gas&&raw.gas.hh) for(const r of raw.gas.hh){const t=new Date(r.interval_start),d=day(dayKey(t)),k=r.consumption*gf;d.g+=k;d.ng++;d.hhG[slot(t)]=k;if(hourOf(t)<6)d.night+=k;const rt=rateAt(raw.gas.unit,t)??raw.gas.fbUnit;if(rt!=null)d.gc+=k*rt/100}
   const list=Object.values(days).sort((a,b)=>a.key<b.key?-1:1).filter(d=>d.key>=dayKey(new Date(raw.from)));
   for(const d of list){const noon=new Date(d.key+'T12:00:00Z');
     if(raw.elec){const s=rateAt(raw.elec.sc,noon)||0;d.ec+=s/100;if(raw.alts)for(const a of raw.alts){d.alt[a.name]=(d.alt[a.name]||0)+(rateAt(a.sc,noon)||0)/100}}
-    if(raw.gas){d.gc+=(rateAt(raw.gas.sc,noon)||0)/100}
+    if(raw.gas){d.gc+=(rateAt(raw.gas.sc,noon)??raw.gas.fbSc??0)/100}
     d.cost=d.ec+d.gc; d.complete=(!raw.elec||d.ne>=46)&&(!raw.gas||d.ng>=46);}
   return {raw,days:list};
 }
@@ -462,14 +469,14 @@ async function fetchWeather(){
   return {temps,fc};
 }
 function weatherModel(m,w){
-  const gu=m.raw.gas?(rateAt(m.raw.gas.unit,new Date())||0)/100:0;
+  const gu=m.raw.gas?((rateAt(m.raw.gas.unit,new Date())??m.raw.gas.fbUnit)||0)/100:0;
   const pts=m.days.filter(d=>d.complete&&d.ng>=46&&w.temps[d.key]!=null).map(d=>({day:d.key,t:w.temps[d.key],g:d.g}));
   const fit=linreg(pts.filter(p=>p.t<15).map(p=>[p.t,p.g]))||linreg(pts.map(p=>[p.t,p.g]));
   if(!fit||fit.b>=0)return {pts,fit:null,gu};
   const expected=t=>Math.max(Number(cfg.baseGas)||0,fit.a+fit.b*t);
   const base=(Number(cfg.baseGas)||0),baseT=(base-fit.a)/fit.b;
   const fcRows=w.fc.map(f=>({day:f.day,temp:f.temp,kwh:expected(f.temp),cost:expected(f.temp)*gu}));
-  return {pts,fit,gu,expected,baseT,fcRows,weekCost:fcRows.reduce((s,r)=>s+r.cost,0)+ (m.raw.gas?w.fc.length*(rateAt(m.raw.gas.sc,new Date())||0)/100:0)};
+  return {pts,fit,gu,expected,baseT,fcRows,weekCost:fcRows.reduce((s,r)=>s+r.cost,0)+ (m.raw.gas?w.fc.length*((rateAt(m.raw.gas.sc,new Date())??m.raw.gas.fbSc)||0)/100:0)};
 }
 function renderWeather(m,w){
   const el=$('weather');if(!el)return;
@@ -640,7 +647,7 @@ function renderTariff(m,days){
   // ---- gas: annual use (weather-adjusted where available) on each price
   const g=m.raw.gas,G=[];let aG=0;
   if(g){aG=model.aGas||g.eac||0;if(!aG){const ds=m.days.filter(d=>d.complete).slice(-365);aG=ds.reduce((s,d)=>s+d.g,0)/Math.max(1,ds.length)*365}
-    const gu=rateAt(g.unit,now)||0,gs=rateAt(g.sc,now)||0,gy=(u,sc)=>(aG*u+365*sc)/100;
+    const gu=rateAt(g.unit,now)??g.fbUnit??0,gs=rateAt(g.sc,now)??g.fbSc??0,gy=(u,sc)=>(aG*u+365*sc)/100;
     const gNow=(g.periods||[]).filter(x=>Date.parse(x.from)<=Date.now()).pop(),gName=gNow?gNow.name:(/VAR/.test(g.tariff)?'Flexible Octopus':'Current gas tariff');
     G.push({nm:gName,sup:'Octopus',fixed:/FIX/.test(g.tariff),cur:true,base:gy(gu,gs),note:`${gu.toFixed(2)}p/kWh · ${gs.toFixed(2)}p/day`});
     for(const f of m.raw.fixes||[])if(f.gu!=null&&f.name!==gName)G.push({nm:f.name,sup:'Octopus',fixed:true,base:gy(f.gu,f.gs||gs),note:`${f.gu.toFixed(2)}p/kWh · ${(f.gs||gs).toFixed(2)}p/day`});
@@ -788,8 +795,8 @@ function renderMix(m,days){
     <table><tr><th>Time</th><th class="n">Gas kWh</th><th class="n">%</th><th class="n">Elec kWh</th><th class="n">%</th></tr>`+
     B.map(([l,a,b])=>{const g=sum(days,d=>band(d,a,b,'hhG')),e=sum(days,d=>band(d,a,b,'hhE'));return `<tr><td>${l}</td><td class="n">${g.toFixed(0)}</td><td class="n">${gT?Math.round(g/gT*100):0}%</td><td class="n">${e.toFixed(0)}</td><td class="n">${eT?Math.round(e/eT*100):0}%</td></tr>`}).join('')+'</table>';
   // what it's used for: segmented bar + table
-  const gUnit=sum(days,d=>d.gc)-days.length*((m.raw.gas&&rateAt(m.raw.gas.sc,new Date()))||0)/100;
-  const eSC=days.length*((m.raw.elec&&rateAt(m.raw.elec.sc,new Date()))||0)/100, gSC=days.length*((m.raw.gas&&rateAt(m.raw.gas.sc,new Date()))||0)/100;
+  const gUnit=sum(days,d=>d.gc)-days.length*((m.raw.gas&&(rateAt(m.raw.gas.sc,new Date())??m.raw.gas.fbSc))||0)/100;
+  const eSC=days.length*((m.raw.elec&&rateAt(m.raw.elec.sc,new Date()))||0)/100, gSC=days.length*((m.raw.gas&&(rateAt(m.raw.gas.sc,new Date())??m.raw.gas.fbSc))||0)/100;
   const eUnit=sum(days,d=>d.ec)-eSC;
   const hw=Math.min(gT,Number(cfg.baseGas||2.7)*days.length), heat=gT-hw, gp=gT?gUnit/gT:0;
   const car=steadyBlocks(m,40).filter(b=>keys.has(dayKey(b.start)));
@@ -893,7 +900,7 @@ function goSaving(m,done){
 function renderConfirmed(){
   const m=model,el=$('confirmed');if(!m||!el)return;
   const done=m.days.filter(d=>d.complete),tc=thermoChange();
-  const ge=m.raw.gas?(rateAt(m.raw.gas.unit,new Date())||0)/100:0,base=Number(cfg.baseGas)||2.7;
+  const ge=m.raw.gas?((rateAt(m.raw.gas.unit,new Date())??m.raw.gas.fbUnit)||0)/100:0,base=Number(cfg.baseGas)||2.7;
   let h='',total=0,monthly=0;const lastData=done.length?done[done.length-1].key:'';
   // 1. thermostat
   if(tc){
@@ -939,7 +946,7 @@ function renderConfirmed(){
 }
 function renderDD(m,done){
   const now=new Date(),sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
-  const ge=m.raw.gas?(rateAt(m.raw.gas.unit,now)||0)/100:0, gs=m.raw.gas?(rateAt(m.raw.gas.sc,now)||0)/100:0;
+  const ge=m.raw.gas?((rateAt(m.raw.gas.unit,now)??m.raw.gas.fbUnit)||0)/100:0, gs=m.raw.gas?((rateAt(m.raw.gas.sc,now)??m.raw.gas.fbSc)||0)/100:0;
   const es=m.raw.elec?(rateAt(m.raw.elec.sc,now)||0)/100:0;
   // effective price per kWh: recent half-hours priced on the current tariff (matters for time-of-use tariffs)
   let ee=m.raw.elec?(rateAt(m.raw.elec.unit,now)||0)/100:0;
@@ -1067,7 +1074,7 @@ function renderSave(m,done){
   <p class="sub">Heating savings overlap, so each one is worked out on what's left after the ones before it. Tariff savings are measured against her current tariff used well, so they don't double-count the cheap-hours saving. Months are averages across the year; winter months save more.</p>
   ${S.ms.filter(x=>x.annual>1).map(x=>{const st=steps.find(z=>z.x===x);return `<details><summary><span>${x.name}</span><span class="${st?'good':''}">${st?'−'+gbp(st.v):gbp(x.annual/12)} /mo</span></summary><p class="sub">${x.detail} About ${gbp(x.annual)} a year on its own.</p></details>`}).join('')}
   ${(()=>{const g=goAdvice(m,done);return g?`<details class="sect"><summary>Making the most of ${esc(tariffInfo(m).curName)}</summary>${g.replace('<h3>Other ways to save</h3>','').replace(/<h3 style="margin-top:0">Making the most of[^<]*<\/h3>/,'')}</details>`:''})()}
-  <details class="sect"><summary>Heaters: what an hour costs</summary>${compareHeaters(m,done.slice(-28),(rateAt(m.raw.gas.unit,new Date())||0)/100,elecDayPrice(m)).replace('<h3>Cost per hour to keep warm</h3>','')}</details>`;
+  <details class="sect"><summary>Heaters: what an hour costs</summary>${compareHeaters(m,done.slice(-28),((rateAt(m.raw.gas.unit,new Date())??m.raw.gas.fbUnit)||0)/100,elecDayPrice(m)).replace('<h3>Cost per hour to keep warm</h3>','')}</details>`;
   const setT=d=>{const T0=Number(cfg.temp),cur=Number(cfg.targetTemp)||T0-1;cfg.targetTemp=Math.max(12,Math.min(T0,cur+d));saveCfg();S.off.delete('thermo');renderSave(m,done)};
   $('tDown').onclick=()=>setT(-0.5);$('tUp').onclick=()=>setT(0.5);
   el.querySelectorAll('.chip[data-m]').forEach(c=>c.onclick=()=>{const id=c.dataset.m,x=S.ms.find(z=>z.id===id);
@@ -1089,7 +1096,7 @@ async function refresh(){
     const lastT=a=>a&&a.length?new Date(a[a.length-1].interval_end).toLocaleString('en-GB',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:TZ}):'none';
     const lastD=a=>a&&a.length?new Date(Date.parse(a[a.length-1].interval_end)-1).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:TZ}):'–';
     loadWeather();
-    setStatus('Updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+' · data to '+lastD(raw.gas&&raw.gas.hh)+(raw.warn&&raw.warn.length?'<br><span class="bad" style="font-size:12px">Some prices missing: '+esc(raw.warn[0])+'</span>':''));
+    setStatus('Updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+' · data to '+lastD(raw.gas&&raw.gas.hh)+(raw.warn&&raw.warn.length?'<span class="bad" style="display:block;font-size:12px;white-space:normal">Some prices missing: '+esc(raw.warn[0])+'</span>':''));
     $('dataNote').textContent='Latest readings from Octopus: gas to '+lastT(raw.gas&&raw.gas.hh)+', electricity to '+lastT(raw.elec&&raw.elec.hh)+'.';return true}
   catch(e){const msg=(e&&e.message)||'Could not reach Octopus.';setStatus('Not updated ('+VERSION+'): '+esc(/fetch|network|load/i.test(msg)?'no connection to Octopus.':msg));$('setupErr').textContent=msg;return false}
 }
