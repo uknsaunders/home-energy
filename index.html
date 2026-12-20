@@ -219,12 +219,12 @@ details .sub{margin:0 0 10px}
 <script>
 (function(){
 'use strict';
-const VERSION='2026-12-20d';
+const VERSION='2026-12-20e';
 const API='https://api.octopus.energy/v1';
 (function selfUpdate(){try{fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VERSION='([^']+)'/);
   if(m&&m[1]!==VERSION&&sessionStorage.getItem('he_reloaded')!==m[1]){sessionStorage.setItem('he_reloaded',m[1]);location.reload()}}).catch(()=>{})}catch(e){}})();
 const QDEF=[{id:'q1',nm:'E.ON Next Drive Fixed V37',sup:'E.ON Next',fixed:true,off:8.5,a:'00:00',b:'06:00',peak:34.452,esc:57.143,gu:8.808,gsc:29.771,exit:'None',src:'Uswitch quote, 26 Nov 2026'}];
-const DEF={key:'',acct:'',dd:105,gasFactor:11.36,bal:0,baseGas:2.7,temp:21,batt:6,loc:'53.65,-1.78',hoursOut:18,rads:13,radsDay:4,dysonKw:2,heaterKw:2,tempPrev:21,tempDate:''};
+const DEF={key:'',acct:'',dd:130,gasFactor:11.36,bal:0,baseGas:2.7,temp:21,batt:6,loc:'53.65,-1.78',hoursOut:18,rads:13,radsDay:4,dysonKw:2,heaterKw:2,tempPrev:21,tempDate:''};
 const TZ='Europe/London';
 const $=id=>document.getElementById(id);
 const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
@@ -236,6 +236,8 @@ const idb={open(){return new Promise((ok,no)=>{try{const r=indexedDB.open('home-
   async get(k){try{const d=await idb.open();return await new Promise(ok=>{const r=d.transaction('kv').objectStore('kv').get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>ok(null)})}catch(e){return null}}};
 function saveCfg(){store.set('he_cfg',cfg);idb.set('he_cfg',cfg)}
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
+if(storedCfg&&!storedCfg.dd130){if(Number(cfg.dd)===105)cfg.dd=130;cfg.dd130=1;saveCfg()}
+if(!cfg.doneM||typeof cfg.doneM!=='object')cfg.doneM={};
 if(!Array.isArray(cfg.quotes)){cfg.quotes=QDEF.slice();if(storedCfg)saveCfg()}
 if(storedCfg&&!storedCfg.battSet){if(Number(cfg.batt)===9)cfg.batt=6;cfg.battSet=1;saveCfg()}
 if(storedCfg&&storedCfg.tempDate===undefined){ // she turned the heating down to 17°C on 19 Nov 2026
@@ -938,6 +940,9 @@ function renderConfirmed(){
     if(!gs.n)h+=`<p>Switched ${niceDay(gs.since)}. Waiting for readings from then.</p>`;
     else{total+=gs.saved;monthly+=gs.saved/gs.n*30;
       h+=`<p>${gs.saved>=0?`<b>Saved ${gbp(gs.saved)}</b>`:`<b>Cost ${gbp(-gs.saved)} more</b>`} in ${gs.n} day${gs.n>1?'s':''} (${gbp(gs.cost)} on ${esc(gs.name)} against ${gbp(gs.prevCost)} on ${esc(gs.prev)} for the same electricity). ${gs.saved<0?'Moving the car and battery charging into the cheap hours turns this into a saving.':''}</p>`}}
+  const dn=Object.entries(cfg.doneM||{}).filter(([id])=>id!=='thermo');
+  if(dn.length){h+=`<h3>Other changes she's made</h3>`+dn.map(([id,d])=>`<p>✓ <b>${esc(d.name)}</b> since ${niceDay(d.date)}. ${d.tariff?`Octopus hasn't put it on her account yet, so the page can't measure it from her readings; until then it counts the estimate of about ${gbp(d.monthly)} a month.`:`Estimated at about ${gbp(d.monthly)} a month; this one can't be measured separately from her readings.`}</p>`).join('');
+    const ti2=m.raw.elec?tariffInfo(m):{};dn.forEach(([id,d])=>{if(!(d.tariff&&ti2.curName===d.name))monthly+=d.monthly||0})}
   h=`<div class="kpis" style="margin:0 0 12px"><div class="kpi" style="box-shadow:none;background:var(--bg)"><div class="l">Confirmed so far</div><div class="v">${gbp(total)}</div><div class="l">from her readings</div></div><div class="kpi" style="box-shadow:none;background:var(--bg)"><div class="l">At this rate</div><div class="v">${gbp(monthly)}</div><div class="l">a month</div></div></div>`+h+
     `<p class="sub">"Confirmed" means worked out from her actual readings: gas against what the old thermostat setting would have used in the same weather, and electricity against her old tariff's prices. Where readings haven't arrived yet, the monthly figure uses the estimate.</p>`;
   el.innerHTML=h;
@@ -1029,10 +1034,20 @@ function renderDD(m,done){
     for(const x of EXT){const v=priceSmart(m,d30,extRate(x),()=>x.sc);if(v){const sv=(ref-v.smart)*365/d30.length;if(!bx||sv>bx.sv)bx={nm:x.nm,sv,x}}}
     if(bx){if(bx.sv>1)add('extalt',bx.nm.split(' ')[0],`Best other supplier: ${bx.nm}`,bx.sv,`${bx.x.off}p ${String(bx.x.a).padStart(2,'0')}:00–${String(bx.x.b).padStart(2,'0')}:00, ${bx.x.peak}p other times, ${bx.x.sc}p a day (published Yorkshire rates, late November 2026; get a quote for her postcode). May need a UK-registered car. ${altNote}`,'tariff');
       else model.noExt=`No other supplier's EV tariff beats ${ti.curName||'her current one'} for her usage (the closest, ${bx.nm}, would cost ${gbp(-bx.sv/12)} a month more).`}}
+  // gas: fixing beats a variable tariff once prices rise (rise set on the Tariffs screen)
+  if(m.raw.gas&&!/FIX/.test(m.raw.gas.tariff)&&(m.raw.fixes||[]).length){const rG=(cfg.riseG??38)/100,gsc=gs;
+    const fx=(m.raw.fixes||[]).filter(f=>f.gu!=null).map(f=>({f,y:aGas*f.gu/100+365*(f.gs||gsc*100)/100})).sort((a,b)=>a.y-b.y)[0];
+    if(fx){const vy=(aGas*ge+365*gsc)*(1+rG);add('gasfix','Fix gas',`Fix gas: ${fx.f.name}`,vy-fx.y,`${fx.f.gu.toFixed(2)}p/kWh, fixed. Compared with her variable gas if prices rise ${Math.round(rG*100)}% (January's price cap for Yorkshire), on about ${Math.round(aGas).toLocaleString('en-GB')} kWh a year.`,'gas')}}
   ms.sort((a,b)=>b.annual-a.annual);
-  const prevOff=model.save&&model.save.off;const off=prevOff||new Set();
+  // changes she's already made: kept out of "could save" and listed as done
+  const tiNow=m.raw.elec?tariffInfo(m):{};
+  for(const [id,dn] of Object.entries(cfg.doneM||{})){const x=ms.find(z=>z.id===id);
+    if(dn.tariff&&tiNow.curName&&tiNow.curName===dn.name){continue} // Octopus has caught up: it's her current tariff now
+    if(x){x.done=dn}else ms.push({id,short:dn.short||id,name:dn.name||id,annual:(dn.monthly||0)*12,detail:'',kind:dn.kind||'',done:dn})}
+  const prevOff=model.save&&model.save.off;const off=prevOff||new Set();ms.forEach(x=>{if(x.done)off.add(x.id)});
   if(!prevOff){const t=ms.filter(x=>x.kind==='tariff').sort((a,b)=>b.annual-a.annual);t.slice(1).forEach(x=>off.add(x.id))}
-  model.save={ms,now:year/12,heatCost,bal,off};
+  const doneMo=ms.filter(x=>x.done).reduce((t,x)=>t+(x.done.monthly||x.annual/12||0),0);
+  model.save={ms,now:year/12-doneMo,rawNow:year/12,doneMo,heatCost,bal,off};
   renderSave(m,done);
 }
 // Waterfall: average month now → each chosen saving → average month after. Heating savings overlap, so each
@@ -1065,18 +1080,24 @@ function renderSave(m,done){
   col(n-1,after,0,'var(--ink)','After',gbp(after).replace(/\.\d\d$/,''),'var(--ink)');
   svg+='</svg>';
   const dd=v=>Math.ceil(Math.max(0,v-S.bal/12)/5)*5;
-  el.innerHTML=`<div class="big"><div><div class="l">Average month now</div><div class="v">${gbp(S.now)}</div><div class="l">Direct Debit £${dd(S.now)}</div></div><div><div class="l">With the savings ticked</div><div class="v good">${gbp(after)}</div><div class="l">saves ${gbp(tot)} a month · DD £${dd(after)}</div></div></div>
+  el.innerHTML=`<div class="big"><div><div class="l">Average month now${S.doneMo>1?" (with changes made)":""}</div><div class="v">${gbp(S.now)}</div><div class="l">Direct Debit £${dd(S.now)}</div></div><div><div class="l">With the savings ticked</div><div class="v good">${gbp(after)}</div><div class="l">saves ${gbp(tot)} a month · DD £${dd(after)}</div></div></div>
   <div class="sub">Tap a saving to add or remove it. The two tariff options are alternatives, so only one can be on.</div>
   <div class="row" style="gap:8px;margin:6px 0"><span class="sub">Thermostat target:</span><button class="chip" id="tDown">−</button><b id="tVal">${Number(cfg.targetTemp)||Number(cfg.temp)-1}°C</b><button class="chip" id="tUp">+</button><span class="sub">now ${cfg.temp}°C</span></div>
-  <div class="chips">${S.ms.filter(x=>x.annual>1).map(x=>`<button class="chip ${S.off.has(x.id)?'':'on'}" data-m="${x.id}">${S.off.has(x.id)?'+ ':'✓ '}${esc(x.short)}</button>`).join('')}</div>
+  <div class="chips">${S.ms.filter(x=>x.annual>1&&!x.done).map(x=>`<button class="chip ${S.off.has(x.id)?'':'on'}" data-m="${x.id}">${S.off.has(x.id)?'+ ':'✓ '}${esc(x.short)}</button>`).join('')}</div>
+  ${S.ms.some(x=>x.done)?`<div class="card" style="margin:8px 0;background:var(--okbg);box-shadow:none"><b>Done already</b>${S.ms.filter(x=>x.done).map(x=>`<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:6px"><span>✓ ${esc(x.name)}<span class="sub" style="display:block;margin:0">since ${niceDay(x.done.date)}${x.done.tariff?' · waiting for Octopus to show it on her account':''}${x.annual>1?` · about ${gbp(x.annual/12)} a month`:''}</span></span><button class="chip" data-undo="${x.id}">Undo</button></div>`).join('')}</div>`:''}
   ${svg}
   ${[model.noOct,model.noExt].filter(Boolean).map(t=>`<p class="sub">\u2713 ${t}</p>`).join('')}
   <p class="sub">Heating savings overlap, so each one is worked out on what's left after the ones before it. Tariff savings are measured against her current tariff used well, so they don't double-count the cheap-hours saving. Months are averages across the year; winter months save more.</p>
-  ${S.ms.filter(x=>x.annual>1).map(x=>{const st=steps.find(z=>z.x===x);return `<details><summary><span>${x.name}</span><span class="${st?'good':''}">${st?'−'+gbp(st.v):gbp(x.annual/12)} /mo</span></summary><p class="sub">${x.detail} About ${gbp(x.annual)} a year on its own.</p></details>`}).join('')}
+  ${S.ms.filter(x=>x.annual>1&&!x.done).map(x=>{const st=steps.find(z=>z.x===x);return `<details><summary><span>${x.name}</span><span class="${st?'good':''}">${st?'−'+gbp(st.v):gbp(x.annual/12)} /mo</span></summary><p class="sub">${x.detail} About ${gbp(x.annual)} a year on its own.</p><button class="chip" data-done="${x.id}">✓ She's done this</button></details>`}).join('')}
   ${(()=>{const g=goAdvice(m,done);return g?`<details class="sect"><summary>Making the most of ${esc(tariffInfo(m).curName)}</summary>${g.replace('<h3>Other ways to save</h3>','').replace(/<h3 style="margin-top:0">Making the most of[^<]*<\/h3>/,'')}</details>`:''})()}
   <details class="sect"><summary>Heaters: what an hour costs</summary>${compareHeaters(m,done.slice(-28),((rateAt(m.raw.gas.unit,new Date())??m.raw.gas.fbUnit)||0)/100,elecDayPrice(m)).replace('<h3>Cost per hour to keep warm</h3>','')}</details>`;
   const setT=d=>{const T0=Number(cfg.temp),cur=Number(cfg.targetTemp)||T0-1;cfg.targetTemp=Math.max(12,Math.min(T0,cur+d));saveCfg();S.off.delete('thermo');renderSave(m,done)};
   $('tDown').onclick=()=>setT(-0.5);$('tUp').onclick=()=>setT(0.5);
+  el.querySelectorAll('[data-done]').forEach(b=>b.onclick=()=>{const x=S.ms.find(z=>z.id===b.dataset.done);if(!x)return;
+    const st=waterfall().steps.find(z=>z.x===x),tariff=x.kind==='tariff',nm=tariff?x.name.replace(/^Best (Octopus alternative|other supplier): /,''):x.name;
+    cfg.doneM[x.id]={date:dayKey(new Date()),name:nm,short:x.short,kind:x.kind,monthly:st?st.v:x.annual/12,tariff};
+    if(tariff)S.ms.filter(z=>z.kind==='tariff'&&z.id!==x.id).forEach(z=>S.off.add(z.id));saveCfg();renderDD(model,model.days.filter(d=>d.complete));renderConfirmed()});
+  el.querySelectorAll('[data-undo]').forEach(b=>b.onclick=()=>{delete cfg.doneM[b.dataset.undo];if(model.save)model.save.off.delete(b.dataset.undo);saveCfg();renderDD(model,model.days.filter(d=>d.complete));renderConfirmed()});
   el.querySelectorAll('.chip[data-m]').forEach(c=>c.onclick=()=>{const id=c.dataset.m,x=S.ms.find(z=>z.id===id);
     if(S.off.has(id)){S.off.delete(id);if(x&&x.kind==='tariff')S.ms.filter(z=>z.kind==='tariff'&&z.id!==id).forEach(z=>S.off.add(z.id))}else S.off.add(id);renderSave(m,done)});
   const ti=tariffInfo(m);
