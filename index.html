@@ -219,7 +219,7 @@ details .sub{margin:0 0 10px}
 <script>
 (function(){
 'use strict';
-const VERSION='2026-12-20a';
+const VERSION='2026-12-20b';
 const API='https://api.octopus.energy/v1';
 (function selfUpdate(){try{fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VERSION='([^']+)'/);
   if(m&&m[1]!==VERSION&&sessionStorage.getItem('he_reloaded')!==m[1]){sessionStorage.setItem('he_reloaded',m[1]);location.reload()}}).catch(()=>{})}catch(e){}})();
@@ -256,7 +256,8 @@ async function get(url,auth){
   while(next&&guard++<20){
     const r=await fetch(next,{headers:auth?{Authorization:'Basic '+btoa(cfg.key+':')}:{}});
     if(r.status===401||r.status===403) throw new Error('Octopus rejected the API key. Check it in Settings.');
-    if(!r.ok) throw new Error('Octopus returned an error ('+r.status+').');
+    if(!r.ok){let why='';try{const j=await r.json();why=Object.values(j).flat().join(' ').slice(0,120)}catch(e){}
+      const what=next.replace(/^.*\/v1\//,'').replace(/\?.*$/,'').replace(/\/$/,'');throw new Error('Octopus returned an error ('+r.status+') for '+what+(why?': '+why:''))}
     const d=await r.json();
     if(!('results' in d)) return d;
     out.push(...d.results); next=d.next;
@@ -294,11 +295,12 @@ async function unitRates(b,q){const u=await get(`${b}/standard-unit-rates/?${q}&
     out.push({value_inc_vat:val(N,a),valid_from:new Date(a).toISOString(),valid_to:new Date(e).toISOString(),payment_method:null});
     out.push({value_inc_vat:val(D,e),valid_from:new Date(e).toISOString(),valid_to:new Date(nx).toISOString(),payment_method:null})}
   return out.filter(r=>Date.parse(r.valid_to)>f&&Date.parse(r.valid_from)<to)}
+const WARN=[];
 async function timeline(fuel,ags,fromISO){
   const end=new Date(Date.now()+3*864e5).toISOString(),from=Date.parse(fromISO);
-  const list=(ags||[]).filter(a=>(!a.valid_to||Date.parse(a.valid_to)>from)&&Date.parse(a.valid_from)<Date.parse(end)).sort((a,b)=>Date.parse(a.valid_from)-Date.parse(b.valid_from));
+  const list=(ags||[]).filter(a=>(!a.valid_to||(Date.parse(a.valid_to)>from&&Date.parse(a.valid_to)>Date.parse(a.valid_from)))&&Date.parse(a.valid_from)<Date.parse(end)).sort((a,b)=>Date.parse(a.valid_from)-Date.parse(b.valid_from));
   const unit=[],sc=[],periods=[];
-  await Promise.all(list.map(async a=>{
+  await Promise.all(list.map(async a=>{try{
     const tc=a.tariff_code,pc=productOf(tc),f=new Date(Math.max(from,Date.parse(a.valid_from))).toISOString(),to=a.valid_to||end;
     if(Date.parse(f)>=Date.parse(to))return; // a tariff that starts later: nothing to price yet
     const q=`period_from=${f}&period_to=${to}&page_size=1500`,b=`${API}/products/${pc}/${fuel}-tariffs/${tc}`;
@@ -307,11 +309,12 @@ async function timeline(fuel,ags,fromISO){
     const [u,s,prod]=await Promise.all([fuel==='electricity'?unitRates(b,q):get(`${b}/standard-unit-rates/?${q}`),get(`${b}/standing-charges/?${q}`),get(`${API}/products/${pc}/`).catch(()=>({}))]);
     ddOnly(u).map(clip).filter(Boolean).forEach(r=>unit.push(r));ddOnly(s).map(clip).filter(Boolean).forEach(r=>sc.push(r));
     periods.push({tariff:tc,product:pc,name:(prod&&prod.display_name)||pc,from:a.valid_from,to:a.valid_to||null});
-  }));
+  }catch(e){WARN.push(e.message)}}));
   periods.sort((a,b)=>Date.parse(a.from)-Date.parse(b.from));
   return {unit,sc,periods};
 }
 async function fetchAll(){
+  WARN.length=0;
   const acct=await get(`${API}/accounts/${encodeURIComponent(cfg.acct.trim())}/`,true);
   const prop=(acct.properties||[]).find(p=>!p.moved_out_at)||acct.properties[0];
   if(!prop) throw new Error('No property found on this account.');
@@ -326,7 +329,7 @@ async function fetchAll(){
     const ag=current(emp.agreements), tc=ag.tariff_code, pc=productOf(tc), serial=emp.meters[emp.meters.length-1].serial_number;
     res.elec={mpan:emp.mpan,serial,tariff:tc,region:tc.slice(-1),eac:emp.consumption_standard};
     jobs.push(get(`${API}/electricity-meter-points/${emp.mpan}/meters/${serial}/consumption/?${pf}&page_size=25000&order_by=period`,true).then(v=>res.elec.hh=v.sort((a,b)=>Date.parse(a.interval_start)-Date.parse(b.interval_start))));
-    jobs.push(timeline('electricity',emp.agreements,from.toISOString()).then(async t=>{res.elec.unit=t.unit;res.elec.sc=t.sc;res.elec.periods=t.periods;
+    jobs.push(timeline('electricity',emp.agreements,from.toISOString()).catch(e=>{WARN.push(e.message);return {unit:[],sc:[],periods:[]}}).then(async t=>{res.elec.unit=t.unit;res.elec.sc=t.sc;res.elec.periods=t.periods;
       const now=Date.now(),past=t.periods.filter(p=>Date.parse(p.from)<=now);
       if(past.length>1){const pv=past[past.length-2],b=`${API}/products/${pv.product}/electricity-tariffs/${pv.tariff}`;
         try{const [u,sc]=await Promise.all([unitRates(b,pf36),get(`${b}/standing-charges/?${pf36}&page_size=1500`)]);res.elec.prev={name:pv.name,unit:ddOnly(u),sc:ddOnly(sc)}}catch(e){}}}));
@@ -357,9 +360,10 @@ async function fetchAll(){
     const ag=current(gmp.agreements), tc=ag.tariff_code, pc=productOf(tc), serial=gmp.meters[gmp.meters.length-1].serial_number;
     res.gas={mprn:gmp.mprn,serial,tariff:tc,eac:gmp.consumption_standard};
     jobs.push(get(`${API}/gas-meter-points/${gmp.mprn}/meters/${serial}/consumption/?${pf}&page_size=25000&order_by=period`,true).then(v=>res.gas.hh=v.sort((a,b)=>Date.parse(a.interval_start)-Date.parse(b.interval_start))));
-    jobs.push(timeline('gas',gmp.agreements,from.toISOString()).then(t=>{res.gas.unit=t.unit;res.gas.sc=t.sc;res.gas.periods=t.periods}));
+    jobs.push(timeline('gas',gmp.agreements,from.toISOString()).catch(e=>{WARN.push(e.message);return {unit:[],sc:[],periods:[]}}).then(t=>{res.gas.unit=t.unit;res.gas.sc=t.sc;res.gas.periods=t.periods}));
   }
   await Promise.all(jobs);
+  res.warn=WARN.slice();
   return res;
 }
 
@@ -1085,9 +1089,9 @@ async function refresh(){
     const lastT=a=>a&&a.length?new Date(a[a.length-1].interval_end).toLocaleString('en-GB',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:TZ}):'none';
     const lastD=a=>a&&a.length?new Date(Date.parse(a[a.length-1].interval_end)-1).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:TZ}):'–';
     loadWeather();
-    setStatus('Updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+' · data to '+lastD(raw.gas&&raw.gas.hh));
+    setStatus('Updated '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+' · data to '+lastD(raw.gas&&raw.gas.hh)+(raw.warn&&raw.warn.length?'<br><span class="bad" style="font-size:12px">Some prices missing: '+esc(raw.warn[0])+'</span>':''));
     $('dataNote').textContent='Latest readings from Octopus: gas to '+lastT(raw.gas&&raw.gas.hh)+', electricity to '+lastT(raw.elec&&raw.elec.hh)+'.';return true}
-  catch(e){const msg=(e&&e.message)||'Could not reach Octopus.';setStatus('Not updated: '+esc(/fetch|network|load/i.test(msg)?'no connection to Octopus.':msg));$('setupErr').textContent=msg;return false}
+  catch(e){const msg=(e&&e.message)||'Could not reach Octopus.';setStatus('Not updated ('+VERSION+'): '+esc(/fetch|network|load/i.test(msg)?'no connection to Octopus.':msg));$('setupErr').textContent=msg;return false}
 }
 function fillSettings(){try{$('ver').textContent=VERSION}catch(e){}
   const has=!!(cfg.key&&cfg.acct);$('credSummary').classList.toggle('hidden',!has);$('credEdit').classList.toggle('hidden',has);
