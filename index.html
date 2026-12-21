@@ -219,7 +219,7 @@ details .sub{margin:0 0 10px}
 <script>
 (function(){
 'use strict';
-const VERSION='2026-12-20f';
+const VERSION='2026-12-21a';
 const API='https://api.octopus.energy/v1';
 (function selfUpdate(){try{fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VERSION='([^']+)'/);
   if(m&&m[1]!==VERSION&&sessionStorage.getItem('he_reloaded')!==m[1]){sessionStorage.setItem('he_reloaded',m[1]);location.reload()}}).catch(()=>{})}catch(e){}})();
@@ -595,6 +595,12 @@ function renderDay(){
   s+='</svg>';
   $('dayChart').innerHTML=s;
   $('dayDonut').innerHTML=dayDonut(m,d)+dayGasDonut(m,d);
+  // where the electricity cost comes from: kWh at each price, plus the standing charge
+  if(m.raw.elec&&m.raw.elec.hh){const by={};let unpriced=0;const dk=d.key;
+    for(const r of m.raw.elec.hh){const t=Date.parse(r.interval_start);if(dayKey(new Date(t))!==dk)continue;const rt=rateAt(m.raw.elec.unit,t);if(rt==null){unpriced+=r.consumption;continue}const k=rt.toFixed(2);by[k]=(by[k]||0)+r.consumption}
+    const sc=(rateAt(m.raw.elec.sc,Date.parse(dk+'T12:00:00Z'))||0),P=(m.raw.elec.periods||[]).filter(p=>Date.parse(p.from)<=Date.parse(dk+'T12:00:00Z')).slice(-1)[0];
+    const rows=Object.entries(by).sort((a,b)=>a[0]-b[0]).map(([r,k])=>`<tr><td>${k.toFixed(1)} kWh at ${r}p</td><td class="n">${gbp(k*r/100)}</td></tr>`).join('');
+    $('dayDonut').innerHTML+=`<h3>Electricity cost, worked out</h3><table>${rows}<tr><td>Standing charge</td><td class="n">${gbp(sc/100)}</td></tr>${unpriced>0.05?`<tr><td>${unpriced.toFixed(1)} kWh with no price from Octopus</td><td class="n">—</td></tr>`:''}<tr><td><b>Total</b></td><td class="n"><b>${gbp(d.ec)}</b></td></tr></table><p class="sub">Prices from Octopus for ${P?esc(P.name):'her tariff'} on this day, including VAT.</p>`}
   $('daySummary').innerHTML=`Gas ${d.g.toFixed(1)} kWh (${gbp(d.gc)}), of which ${d.night.toFixed(1)} kWh overnight${cheapN?'':' (shaded)'} · Electricity ${d.e.toFixed(1)} kWh from the grid (${gbp(d.ec)})${cheapN?`, ${d.e?Math.round(cheapK/d.e*100):0}% in the cheap-rate hours (shaded blue)`:''} · Total ${gbp(d.cost)}`;
 }
 
